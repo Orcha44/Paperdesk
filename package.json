@@ -1,0 +1,31 @@
+{
+  "name": "paperdesk",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "node scripts/copy-pdf-assets.mjs && tsc -b && vite build",
+    "preview": "vite preview --host 127.0.0.1",
+    "postinstall": "node scripts/copy-pdf-assets.mjs",
+    "test": "playwright test",
+    "test:local": "node --test tests/local-lifecycle.test.mjs",
+    "test:installer": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/windows-installer.test.ps1"
+  },
+  "dependencies": {
+    "fabric": "^7.4.0",
+    "lucide-react": "^0.468.0",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.2.108",
+    "react": "^19.1.1",
+    "react-dom": "^19.1.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.56.1",
+    "@types/node": "^24.7.0",
+    "@types/react": "^19.1.16",
+    "@types/react-dom": "^19.1.9",
+    "typescript": "^5.9.3",
+    "vite": "^7.1.7"
+  }
+}

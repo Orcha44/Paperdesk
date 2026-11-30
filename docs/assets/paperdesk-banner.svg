@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="300" viewBox="0 0 1280 300" role="img" aria-labelledby="title description">
+  <title id="title">Paperdesk</title>
+  <desc id="description">Small edits. A finished document. A local PDF editor for Windows.</desc>
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#253d32"/>
+      <stop offset="1" stop-color="#395b4a"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M32 0H0V32" fill="none" stroke="#f6f5ef" stroke-opacity=".035"/>
+    </pattern>
+  </defs>
+  <rect width="1280" height="300" rx="20" fill="url(#background)"/>
+  <rect width="1280" height="300" rx="20" fill="url(#grid)"/>
+  <circle cx="1194" cy="100" r="175" fill="#f6f5ef" opacity=".035"/>
+  <circle cx="1112" cy="291" r="160" fill="#f6f5ef" opacity=".03"/>
+  <g transform="translate(68 61)">
+    <rect width="62" height="68" rx="15" fill="#f6f5ef" opacity=".1"/>
+    <path d="M20 14h15l9 9v29H20z" fill="#f6f5ef"/>
+    <path d="M35 14v11h9M26 33h12M26 39h12M26 45h8" fill="none" stroke="#395b4a" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <text x="149" y="116" fill="#f6f5ef" font-family="Segoe UI,Arial,sans-serif" font-size="58" font-weight="700" letter-spacing="-2">paperdesk<tspan fill="#b3c6a1">.</tspan></text>
+  <text x="70" y="181" fill="#f6f5ef" font-family="Georgia,serif" font-size="34">Small edits. A finished document.</text>
+  <text x="72" y="225" fill="#c1cfc3" font-family="Segoe UI,Arial,sans-serif" font-size="16" letter-spacing=".3">A local PDF editor for Windows. Your files stay with you.</text>
+  <g transform="translate(973 41) rotate(9 74 104)">
+    <rect x="12" y="11" width="148" height="206" rx="7" fill="#182c22" opacity=".3"/>
+    <rect width="148" height="206" rx="7" fill="#f6f5ef"/>
+    <path d="M25 34h74M25 62h98M25 75h85M25 88h92M25 122h58M25 135h84" fill="none" stroke="#aebba6" stroke-width="4" stroke-linecap="round"/>
+    <rect x="24" y="158" width="100" height="27" rx="4" fill="#e2e9d9"/>
+    <path d="m46 170 7 7 15-17" fill="none" stroke="#395b4a" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M80 171h27" fill="none" stroke="#7d9270" stroke-width="3" stroke-linecap="round"/>
+  </g>
+</svg>

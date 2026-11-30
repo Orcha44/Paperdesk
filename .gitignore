@@ -1,0 +1,16 @@
+node_modules/
+dist/
+output/
+.npm-cache/
+public/pdfjs/
+test-results/
+playwright-report/
+tests/.generated/
+*.log
+.local-server.json
+.runtime/
+.paperdesk-install.json
+.paperdesk-install.lock
+.paperdesk-setup-*/
+tsconfig.tsbuildinfo
+tmp/
