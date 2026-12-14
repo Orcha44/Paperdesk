@@ -141,6 +141,72 @@ test('text-only PDFs never grow and compression settings survive project saving 
   await expect(page.getByRole('radio', { name: 'High compression', exact: true })).toBeChecked();
 });
 
+async function noisyJpeg(page: Page, width: number, height: number) {
+  const base64 = await page.evaluate(({ width, height }) => {
+    const canvas = window.document.createElement('canvas');
+    canvas.width = width; canvas.height = height;
+    const context = canvas.getContext('2d')!;
+    const data = context.createImageData(width, height);
+    let seed = 58;
+    for (let index = 0; index < width * height; index++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const noise = (seed >>> 24) % 30;
+      data.data.set([100 + noise, 130 + noise, 160 + noise, 255], index * 4);
+    }
+    context.putImageData(data, 0, 0);
+    return canvas.toDataURL('image/jpeg', 1).split(',')[1];
+  }, { width, height });
+  return Buffer.from(base64, 'base64');
+}
+
+test('scanned pages with a shared RGB profile shrink without losing their color space', async ({ page }) => {
+  const document = await PDFDocument.create();
+  const { context } = document;
+  const width = 420, height = 560;
+  const jpeg = await noisyJpeg(page, width, height);
+  // Use the sRGB profile from Chrome's JPEG APP2 segment as the scanner's PDF profile.
+  const marker = jpeg.indexOf('ICC_PROFILE\0');
+  expect(marker).toBeGreaterThan(0);
+  const start = marker + 14;
+  const icc = jpeg.subarray(start, start + jpeg.readUInt32BE(start));
+  const profile = context.register(context.flateStream(icc, { N: 3, Alternate: 'DeviceRGB' }));
+  const color = context.register(context.obj(['ICCBased', profile]));
+  const addScan = (extra: Record<string, unknown> = {}) => {
+    const ref = context.register(context.stream(jpeg, {
+      Type: 'XObject', Subtype: 'Image', Width: width, Height: height, BitsPerComponent: 8,
+      Filter: 'DCTDecode', ColorSpace: color, ...extra,
+    }));
+    const sheet = document.addPage([width, height]);
+    sheet.pushOperators(pushGraphicsState(), concatTransformationMatrix(width, 0, 0, height, 0, 0),
+      drawObject(sheet.node.newXObject('Scan', ref)), popGraphicsState());
+    return ref;
+  };
+  const scans = [addScan(), addScan({ ImageMask: false, Decode: [0, 1, 0, 1, 0, 1] })];
+  const inverted = addScan({ Decode: [1, 0, 1, 0, 1, 0] });
+  const original = await document.save();
+  await page.getByTestId('document-input').setInputFiles({ name: 'scans.pdf', mimeType: 'application/pdf', buffer: Buffer.from(original) });
+  await expect(page.getByRole('button', { name: 'Go to page 3', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Compress tool', exact: true }).click();
+  const estimate = page.getByTestId('compression-estimate-medium');
+  await expect(estimate).toContainText('KB');
+  const kb = Number((await estimate.innerText()).match(/~ ([\d.]+) KB/)![1]);
+  await page.getByRole('radio', { name: 'Medium compression', exact: true }).check();
+  const bytes = await downloadPdf(page);
+  expect(bytes.length).toBeLessThan(original.length * .5);
+  expect(Math.abs(kb * 1024 - bytes.length)).toBeLessThan(2048);
+  const output = await PDFDocument.load(bytes);
+  for (const ref of scans) {
+    const image = output.context.lookup(ref) as PDFRawStream;
+    expect(image.contents.length).toBeLessThan(jpeg.length * .25);
+    expect(image.dict.get(PDFName.of('ColorSpace'))).toBe(color);
+  }
+  expect(output.context.lookup(color, PDFArray).get(1)).toBe(profile);
+  const savedProfile = output.context.lookup(profile) as PDFRawStream;
+  expect(Buffer.from(decodePDFRawStream(savedProfile).decode()).equals(icc)).toBe(true);
+  const untouched = output.context.lookup(inverted) as PDFRawStream;
+  expect(Buffer.from(untouched.contents).equals(jpeg)).toBe(true);
+});
+
 test('JPEG, grayscale, PNG predictors, and transparent images keep their appearance after compression', async ({ page }) => {
   const document = await PDFDocument.create();
   const width = 420, height = 560, stride = width * 3;
@@ -186,27 +252,13 @@ test('JPEG, grayscale, PNG predictors, and transparent images keep their appeara
   addImage(pngPredictor, { DecodeParms: { Predictor: 15, Colors: 3, Columns: width, BitsPerComponent: 8 } });
   const tiff = addImage(tiffPredictor, { DecodeParms: [{ Predictor: 2, Colors: 3, Columns: width, BitsPerComponent: 8 }] });
   tiff.dict.set(PDFName.of('Filter'), document.context.obj(['FlateDecode']));
-  addImage(Uint8Array.from({ length: width * height }, (_, index) => pixels[index * 3]), { ColorSpace: 'DeviceGray' });
+  addImage(Uint8Array.from({ length: width * height }, (_, index) => pixels[index * 3]), { ColorSpace: 'DeviceGray', Decode: [0, 1] });
   const alpha = Uint8Array.from({ length: width * height }, (_, index) => index % width < 60 ? 0 : 135);
   const mask = document.context.register(document.context.flateStream(alpha, {
     Type: 'XObject', Subtype: 'Image', Width: width, Height: height, ColorSpace: 'DeviceGray', BitsPerComponent: 8, Decode: [0, 1],
   }));
   addImage(pixels, { SMask: mask });
-  const jpegBase64 = await page.evaluate(({ width, height }) => {
-    const canvas = window.document.createElement('canvas');
-    canvas.width = width; canvas.height = height;
-    const context = canvas.getContext('2d')!;
-    const data = context.createImageData(width, height);
-    let seed = 58;
-    for (let index = 0; index < width * height; index++) {
-      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-      const noise = (seed >>> 24) % 30;
-      data.data.set([100 + noise, 130 + noise, 160 + noise, 255], index * 4);
-    }
-    context.putImageData(data, 0, 0);
-    return canvas.toDataURL('image/jpeg', 1).split(',')[1];
-  }, { width, height });
-  const jpeg = await document.embedJpg(Buffer.from(jpegBase64, 'base64'));
+  const jpeg = await document.embedJpg(await noisyJpeg(page, width, height));
   document.addPage([600, 800]).drawImage(jpeg, { x: 0, y: 0, width: 600, height: 800 });
   const original = await document.save();
   await page.getByTestId('document-input').setInputFiles({ name: 'encodings.pdf', mimeType: 'application/pdf', buffer: Buffer.from(original) });

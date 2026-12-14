@@ -1,5 +1,5 @@
 import {
-  PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFRawStream, PDFRef, decodePDFRawStream,
+  PDFArray, PDFBool, PDFDict, PDFDocument, PDFName, PDFNumber, PDFRawStream, PDFRef, decodePDFRawStream,
 } from 'pdf-lib';
 
 export const COMPRESSION_OPTIONS = [
@@ -35,9 +35,37 @@ const number = (dict: PDFDict, key: string, fallback = 0) => {
   return value instanceof PDFNumber ? value.asNumber() : fallback;
 };
 
+function hasDefaultRange(range: unknown, channels: number) {
+  if (range === undefined) return true;
+  if (!(range instanceof PDFArray) || range.size() !== 2 * channels) return false;
+  for (let i = 0; i < range.size(); i++) {
+    const value = range.lookup(i);
+    if (!(value instanceof PDFNumber) || value.asNumber() !== i % 2) return false;
+  }
+  return true;
+}
+
+function isRgbProfile(color: unknown, profiles: Map<PDFRawStream, boolean>) {
+  if (!(color instanceof PDFArray) || color.size() !== 2 || color.lookup(0) !== name('ICCBased')) return false;
+  const profile = color.lookup(1);
+  if (!(profile instanceof PDFRawStream) || number(profile.dict, 'N') !== 3
+    || !hasDefaultRange(profile.dict.lookup(name('Range')), 3)) return false;
+
+  // Scanners often share one ICC profile across all pages. Three components
+  // can also mean Lab, so check the profile's data color space before encoding.
+  if (!profiles.has(profile)) {
+    try {
+      const header = new TextDecoder('ascii').decode(decodePDFRawStream(profile).getBytes(40));
+      profiles.set(profile, header.slice(16, 20) === 'RGB ' && header.slice(36, 40) === 'acsp');
+    } catch { profiles.set(profile, false); }
+  }
+  return profiles.get(profile);
+}
+
 function images(document: PDFDocument): ImageStream[] {
   const objects = document.context.enumerateIndirectObjects();
   const masks = new Set<unknown>();
+  const profiles = new Map<PDFRawStream, boolean>();
   for (const [, object] of objects) {
     if (!(object instanceof PDFRawStream)) continue;
     for (const key of ['SMask', 'Mask']) masks.add(document.context.lookup(object.dict.get(name(key))));
@@ -46,14 +74,15 @@ function images(document: PDFDocument): ImageStream[] {
     if (!(stream instanceof PDFRawStream) || masks.has(stream)) return [];
     const dict = stream.dict;
     if (dict.lookup(name('Subtype')) !== name('Image') || number(dict, 'BitsPerComponent') !== 8
-      || dict.has(name('ImageMask')) || dict.has(name('Mask')) || dict.has(name('Decode'))
+      || (dict.has(name('ImageMask')) && dict.lookup(name('ImageMask')) !== PDFBool.False) || dict.has(name('Mask'))
       || number(dict, 'SMaskInData') || dict.has(name('Alternates'))) return [];
     const color = dict.lookup(name('ColorSpace'));
-    const channels = color === name('DeviceRGB') ? 3 : color === name('DeviceGray') ? 1 : 0;
+    const channels = color === name('DeviceRGB') || isRgbProfile(color, profiles) ? 3 : color === name('DeviceGray') ? 1 : 0;
     const width = number(dict, 'Width');
     const height = number(dict, 'Height');
     // Leave unusual color spaces, bit depths, and very large images intact.
-    if (!channels || !Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1
+    if (!channels || !hasDefaultRange(dict.lookup(name('Decode')), channels)
+      || !Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1
       || width * height > 24_000_000 || stream.contents.length < 1024) return [];
     const filter = dict.lookup(name('Filter'));
     const encoding = filter instanceof PDFArray && filter.size() === 1 ? filter.lookup(0) : filter;
@@ -196,10 +225,13 @@ export async function compressPdf(bytes: Uint8Array, level: CompressionLevel, pa
       if (encoded) {
         const dict = image.stream.dict.clone(document.context);
         dict.set(name('Filter'), name('DCTDecode'));
-        dict.set(name('ColorSpace'), name('DeviceRGB'));
+        // Canvas writes a three-component JPEG. Keep the source RGB profile and
+        // only change the color space when expanding grayscale to RGB.
+        if (image.channels === 1) dict.set(name('ColorSpace'), name('DeviceRGB'));
         dict.set(name('Width'), PDFNumber.of(encoded.width));
         dict.set(name('Height'), PDFNumber.of(encoded.height));
         dict.set(name('Length'), PDFNumber.of(encoded.bytes.length));
+        dict.delete(name('Decode'));
         dict.delete(name('DecodeParms'));
         document.context.assign(image.ref, PDFRawStream.of(dict, encoded.bytes));
         changed = true;
