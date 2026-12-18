@@ -16,6 +16,11 @@ Closing the last editor window stops the server after about two seconds. Refresh
 - **Text**: select the Text tool, then click the page. Type directly, double-click to edit later, or use the Content field in the settings panel.
 - **Fonts**: Arial, Tahoma, Times New Roman, Georgia, Courier New, and David. Choose English/LTR or Hebrew/RTL, plus bold, italic, underline, alignment, size, and color. Font availability follows the fonts installed on the PC; the browser supplies a fallback for missing fonts or glyphs.
 - **Images**: add PNG, JPG, WebP, GIF, or BMP. Animated formats use their first frame.
+- **Copy area** lets you reuse part of a PDF or blank page, including any edits in the selection.
+  1. Choose **Copy area** or press **C**. Pick Rectangle, Circle, Triangle, or Diamond.
+  2. Drag across the page in any direction. Drag an edge or corner handle to resize the selection, drag inside it to move it, or enter exact values under **Position & size**. You can change shapes before copying. Press **Esc** to cancel.
+  3. Press **Ctrl+C** or click **Copy selection**. Paperdesk creates one movable, resizable item at the selected area’s size, including any edits. The original stays in place. Anything outside the shape is transparent.
+  4. To make another copy, press **Ctrl+V** on this page or another page in Paperdesk.
 - **Pencil**: choose a color and stroke width, then draw. Each stroke is a separate editable item.
 - **Delete**: drag across an area to cover it with a solid, borderless rectangle. The default color is white; use the Delete color picker to match another background. Use Select to move, resize, rotate, recolor, or remove a delete area, and undo/redo as usual. Delete areas export as PDF fills without the dark edges that can appear around raster pencil strokes. This covers original content; it does not remove the underlying content from the PDF.
 - **Shapes**: open the Shapes tool to add a check mark, X mark, rectangle, circle, triangle, diamond, arrow, or line. Change its color and stroke width, and optionally fill closed shapes. Each shape remains editable in a saved project.
@@ -23,7 +28,7 @@ Closing the last editor window stops the server after about two seconds. Refresh
 - Hold Shift and click for multiple selection. Use Duplicate, Bring to front, Send to back, or Delete as needed.
 - **Copy / cut / paste**: select an added item, then use Ctrl+C or Ctrl+X and Ctrl+V. Cut removes the original immediately. Each paste places an editable copy 20 points farther down and right, and selects it. Multiple selections keep their relative positions and formatting; you can paste onto another page in the same workspace. The asset clipboard lasts for the current editor session. When editing text, these shortcuts keep their normal text behavior.
 - Add blank A4 pages, navigate with thumbnails, remove pages, and zoom or fit the page.
-- **Zoom**: use the Zoom in / Zoom out buttons above the page, choose a percentage, or hold Ctrl and scroll the mouse wheel (up to zoom in, down to zoom out). Wheel zoom follows the pointer over the page. The controls stay visible while scrolling; Fit page returns the whole page to view. Zoom ranges from 25% to 250% and does not change your document or font sizes.
+- **Zoom**: use the Zoom in / Zoom out buttons above the page, choose a percentage, or hold Ctrl and scroll the mouse wheel (up to zoom in, down to zoom out). Wheel zoom follows the pointer over the page. The controls stay visible while scrolling. Fit page returns the whole page to view. Zoom ranges from 25% to 400% and does not change your document or font sizes.
 - **Compress** shows an estimated size and percentage reduction for each level. Choose a level, then use **Export PDF**. The estimates sample embedded images and update after edits. Your project and local recovery remember your selection.
   - **Original** keeps the original quality. An untouched imported PDF downloads byte for byte.
   - **Low** favors image quality. Try **Medium** for scanned documents with small print or handwriting. **High** makes smaller files with softer images.
@@ -31,7 +36,11 @@ Closing the last editor window stops the server after about two seconds. Refresh
 
 ## Save your work
 
-**Export PDF** downloads a normal PDF using the selected compression level (Original by default). Existing PDF text and vectors remain intact; compression can resize and recompress embedded images. Delete areas are saved as borderless PDF fills; other added items are flattened into transparent image layers at up to 216 dpi, which preserves Hebrew shaping, local fonts, the editor's appearance, and layer order. Added text is not searchable or separately editable in the exported PDF. Saving a project always retains the original source and editable additions at their original quality.
+**Export PDF** downloads a normal PDF using the selected compression level (Original by default). Existing PDF text and vectors remain intact. Use **Original** to preserve scan detail. Other compression levels may resize or recompress images.
+
+For new selections from the original PDF, Paperdesk uses the source page directly during export. This preserves the scan resolution and vector edges regardless of the zoom you used to copy. Keep the source page in the document. Copies that include edits or annotations, copies with reduced opacity, and copies whose source page is unavailable use their saved image instead. To upgrade an older image-only copy, select the area again on the original PDF.
+
+Delete areas are saved as borderless PDF fills. Added text, drawings, and shapes are flattened into transparent image layers at up to 216 dpi, which preserves Hebrew shaping, local fonts, and layer order. Added text is not searchable or separately editable in the exported PDF. Saving a project always retains the original source and editable additions at their original quality.
 
 **Save project** downloads a `.paperdesk` file containing the original PDF, embedded images, and editable items on every page. Reopen this file through Open PDF to continue editing. Keep a project file if you want to move work to another browser or PC.
 
@@ -43,6 +52,7 @@ The latest workspace is also saved automatically in this browser's IndexedDB aft
 | --- | --- |
 | Undo / redo | Ctrl+Z / Ctrl+Y (also Ctrl+Shift+Z) |
 | Copy / cut / paste selected items | Ctrl+C / Ctrl+X / Ctrl+V |
+| Copy a page area as a new image | C, drag, then Ctrl+C |
 | Zoom in / out | Ctrl+mouse wheel |
 | Save editable project | Ctrl+S |
 | Duplicate / select all added items | Ctrl+D / Ctrl+A |

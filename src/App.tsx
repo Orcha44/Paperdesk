@@ -3,9 +3,10 @@ import {
   AlignCenter, AlignLeft, AlignRight, ArrowDownToLine, ArrowUpRight, Bold, Check,
   ChevronLeft, ChevronRight, CircleHelp, Copy, Eraser, FileDown, FilePlus2, FileText, FolderOpen, Grip,
   ImagePlus, Italic, Layers2, LoaderCircle, LockKeyhole, Maximize, Minus, MousePointer2,
-  Pencil, Plus, Redo2, RotateCw, Save, Shapes, ShieldCheck, Trash2, Type, Underline, Undo2, X,
+  Pencil, Plus, Redo2, RotateCw, Save, Shapes, ShieldCheck, SquareDashedMousePointer, Trash2, Type, Underline, Undo2, X,
 } from 'lucide-react';
-import { COLORS, FONTS, SHAPES, PdfEditor, type EditorState, type Selection, type TextSettings, type Tool } from './editor';
+import { COLORS, COPY_SHAPES, FONTS, MAX_ZOOM, MIN_ZOOM, SHAPES, PdfEditor, clampZoom, type Bounds, type EditorState, type Selection, type TextSettings, type Tool } from './editor';
+import { CopyAreaOverlay } from './CopyAreaOverlay';
 import { COMPRESSION_OPTIONS, compressionSaving, formatFileSize } from './compression';
 
 type EditorProps = { editor: PdfEditor; state: EditorState };
@@ -84,13 +85,21 @@ function TextControls({ editor, state }: EditorProps) {
   </>;
 }
 
+function PositionFields({ bounds, page, onChange }: {
+  bounds: Bounds; page?: { width: number; height: number }; onChange: (values: Partial<Bounds>) => void;
+}) {
+  return <>
+    <NumericField label="X position" value={Math.round(bounds.left)} suffix="px" min={page ? 0 : undefined} max={page && page.width - bounds.width} onCommit={(left) => onChange({ left })} />
+    <NumericField label="Y position" value={Math.round(bounds.top)} suffix="px" min={page ? 0 : undefined} max={page && page.height - bounds.height} onCommit={(top) => onChange({ top })} />
+    <NumericField label="Width" value={Math.round(bounds.width)} min={1} max={page && page.width - bounds.left} suffix="px" onCommit={(width) => onChange({ width })} />
+    <NumericField label="Height" value={Math.round(bounds.height)} min={1} max={page && page.height - bounds.top} suffix="px" onCommit={(height) => onChange({ height })} />
+  </>;
+}
+
 function TransformControls({ editor, selection }: { editor: PdfEditor; selection: Selection }) {
   return <section className="inspector-section"><h3>Position & size</h3>
     <div className="field-grid">
-      <NumericField label="X position" value={selection.left} suffix="px" onCommit={(left) => editor.transform({ left })} />
-      <NumericField label="Y position" value={selection.top} suffix="px" onCommit={(top) => editor.transform({ top })} />
-      <NumericField label="Width" value={selection.width} min={1} suffix="px" onCommit={(width) => editor.transform({ width })} />
-      <NumericField label="Height" value={selection.height} min={1} suffix="px" onCommit={(height) => editor.transform({ height })} />
+      <PositionFields bounds={selection} onChange={(values) => editor.transform(values)} />
       <NumericField label="Rotation" value={selection.angle} min={-360} max={360} suffix="°" onCommit={(angle) => editor.transform({ angle })} />
       <NumericField label="Opacity" value={selection.opacity} min={0} max={100} suffix="%" onCommit={(opacity) => editor.transform({ opacity })} />
     </div>
@@ -104,13 +113,38 @@ function TransformControls({ editor, selection }: { editor: PdfEditor; selection
   </section>;
 }
 
+function ShapeIcon({ shape }: { shape: typeof SHAPES[number] }) {
+  return <svg viewBox={shape.viewBox} aria-hidden="true"><path d={shape.path} fill="none" stroke="currentColor" strokeWidth="5" strokeLinecap="round" strokeLinejoin="round" /></svg>;
+}
+
+function CopyAreaControls({ editor, state }: EditorProps) {
+  const bounds = state.copyBounds;
+  return <><section className="inspector-section shape-section copy-section"><h3>Selection shape</h3>
+    <div className="shape-grid">{COPY_SHAPES.map((shape) => <button type="button" key={shape.id}
+      aria-pressed={state.copyShape.id === shape.id} onClick={() => editor.setCopyShape(shape)}>
+      <ShapeIcon shape={shape} /><span>{shape.label}</span>
+    </button>)}</div>
+    <p>{bounds ? 'Drag the center to move the selection or any handle to resize it.' : 'Drag on the page to select an area. You can adjust the shape before copying.'}</p>
+    <button type="button" className="button primary" disabled={!bounds} onClick={() => editor.copySelection()}>
+      <Copy size={15} /> Copy selection <kbd>Ctrl + C</kbd>
+    </button>
+    <p>Copy the selected area and your edits as one image. Press Esc to cancel.</p>
+  </section>
+    {bounds && <section className="inspector-section"><h3>Position & size</h3>
+      <div className="field-grid">
+        <PositionFields bounds={bounds} page={editor.activePage} onChange={(values) => editor.setCopyBounds({ ...bounds, ...values })} />
+      </div>
+    </section>}
+  </>;
+}
+
 function ShapeControls({ editor, state }: EditorProps) {
   const settings = state.shapeSettings;
   const selected = SHAPES.find((shape) => shape.id === state.selection?.shapeKind);
   return <section className="inspector-section shape-section"><h3>Add a shape</h3>
     <div className="shape-grid">{SHAPES.map((shape) => <button type="button" key={shape.id} aria-label={`Add ${shape.label.toLowerCase()}`}
       onClick={() => editor.addShape(shape.id)} title={`Add ${shape.label.toLowerCase()}`}>
-      <svg viewBox={shape.viewBox} aria-hidden="true"><path d={shape.path} fill="none" stroke="currentColor" strokeWidth="5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+      <ShapeIcon shape={shape} />
       <span>{shape.label}</span>
     </button>)}</div>
     <ColorPicker value={settings.stroke} label="Shape color" onChange={(stroke) => editor.updateShape({ stroke })} />
@@ -159,10 +193,11 @@ function Inspector({ editor, state }: EditorProps) {
   const showText = selection?.kind === 'text' || (!selection && state.tool === 'text');
   const showPencil = state.tool === 'pencil' || selection?.kind === 'drawing';
   const showDelete = state.tool === 'delete' || selection?.kind === 'delete';
-  const heading = showDelete ? 'Delete settings' : showShapes ? 'Shapes' : showPencil ? 'Pencil settings' : showText ? 'Text settings' : selection?.kind === 'image' ? 'Image settings' : selection ? 'Selection' : 'Make it your own';
+  const heading = state.tool === 'copy' ? 'Copy area' : showDelete ? 'Delete settings' : showShapes ? 'Shapes' : showPencil ? 'Pencil settings' : showText ? 'Text settings' : selection?.kind === 'image' ? 'Image settings' : selection ? 'Selection' : 'Make it your own';
   return <aside className="inspector"><div className="panel-heading"><h2>{heading}</h2><span className="small-dot" /></div>
     <fieldset disabled={!!state.busy} className="inspector-fields">
-      {showDelete ? <section className="inspector-section delete-section">
+      {state.tool === 'copy' ? <CopyAreaControls editor={editor} state={state} />
+        : showDelete ? <section className="inspector-section delete-section">
         <ColorPicker value={state.deleteColor} label="Delete color" onChange={(color) => editor.setDeleteColor(color)} />
         <p className="font-note">Drag across an area to cover it with a solid rectangle. Choose white or a color that matches your page. The rectangle saves without an outline.</p>
         <p className="font-note">Use Select to move or resize a delete area. Original content is covered and remains in the PDF.</p>
@@ -194,7 +229,7 @@ function Inspector({ editor, state }: EditorProps) {
 function Shortcuts({ close }: { close: () => void }) {
   return <div className="modal-backdrop" onMouseDown={close}><section className="modal" role="dialog" aria-modal="true" aria-labelledby="shortcuts-title" onMouseDown={(event) => event.stopPropagation()}>
     <div className="modal-heading"><div><span className="eyebrow">A SMALL HELPING HAND</span><h2 id="shortcuts-title">Less clicking, more creating.</h2></div><IconButton title="Close shortcuts" onClick={close}><X size={18} /></IconButton></div>
-    <div className="shortcut-list">{[['Undo', 'Ctrl + Z'], ['Redo', 'Ctrl + Y / Ctrl + Shift + Z'], ['Copy / cut / paste selection', 'Ctrl + C / X / V'], ['Zoom in / out', 'Ctrl + mouse wheel'], ['Duplicate selection', 'Ctrl + D'], ['Select all added items', 'Ctrl + A'], ['Save editable project', 'Ctrl + S'], ['Delete selection', 'Delete'], ['Nudge item / bigger step', '↑ ↓ ← → / Shift'], ['Select / add text / pencil / delete area', 'V / T / P / E'], ['Finish editing / deselect', 'Esc']].map(([label, key]) => <div key={label}><span>{label}</span><kbd>{key}</kbd></div>)}</div>
+    <div className="shortcut-list">{[['Undo', 'Ctrl + Z'], ['Redo', 'Ctrl + Y / Ctrl + Shift + Z'], ['Copy / cut / paste selection', 'Ctrl + C / X / V'], ['Copy area as a new image', 'C, drag, Ctrl + C'], ['Zoom in / out', 'Ctrl + mouse wheel'], ['Duplicate selection', 'Ctrl + D'], ['Select all added items', 'Ctrl + A'], ['Save editable project', 'Ctrl + S'], ['Delete selection', 'Delete'], ['Nudge item / bigger step', '↑ ↓ ← → / Shift'], ['Select / add text / pencil / delete area', 'V / T / P / E'], ['Finish editing / deselect', 'Esc']].map(([label, key]) => <div key={label}><span>{label}</span><kbd>{key}</kbd></div>)}</div>
     <p className="modal-note">On a Mac, use ⌘ in place of Ctrl. Hold Shift and click to select several items. Corner handles scale proportionally without a modifier; the top handle rotates. Each paste is offset slightly from the original.</p>
     <p className="modal-note">Edit text, images, shapes, and drawings you add. Existing PDF content stays in the background. Save a project to keep your additions editable; PDF export flattens additions for consistent appearance.</p>
   </section></div>;
@@ -213,7 +248,7 @@ function Workspace({ editor, state, canvasElement }: EditorProps & { canvasEleme
   const pageIndex = state.pages.indexOf(page);
   const changeZoom = useCallback((value: number, pointer?: { clientX: number; clientY: number }) => {
     if (editor.state.busy || !Number.isFinite(value)) return;
-    const next = Math.max(.25, Math.min(2.5, Math.round(value * 100) / 100));
+    const next = clampZoom(value);
     const previous = editor.state.zoom;
     if (next === previous) return;
     const area = workArea.current?.querySelector<HTMLElement>('.canvas-scroll');
@@ -288,6 +323,12 @@ function Workspace({ editor, state, canvasElement }: EditorProps & { canvasEleme
         void (key === 'y' || event.shiftKey ? editor.redo() : editor.undo());
         return;
       }
+      if (command && key === 'c' && editor.state.copyBounds && !nativeText) {
+        event.preventDefault();
+        if (field) target.blur();
+        editor.copySelection();
+        return;
+      }
       if (field && !canvasText) return;
       if (editor.editingText) return;
       if (command && (key === 'c' || key === 'x')) { event.preventDefault(); editor.copySelection(key === 'x'); return; }
@@ -297,6 +338,7 @@ function Workspace({ editor, state, canvasElement }: EditorProps & { canvasEleme
       if (command || event.altKey) return;
       if (key === 'delete' || key === 'backspace') { event.preventDefault(); editor.deleteSelection(); }
       else if (key === 'v') editor.setTool('select');
+      else if (key === 'c') editor.setTool('copy');
       else if (key === 't') editor.setTool('text');
       else if (key === 'p') editor.setTool('pencil');
       else if (key === 'e') editor.setTool('delete');
@@ -315,6 +357,7 @@ function Workspace({ editor, state, canvasElement }: EditorProps & { canvasEleme
   const open = (file?: File) => { if (file) void editor.openFile(file); };
   const tools: { id: Tool | 'image'; name: string; key: string; icon: ReactNode }[] = [
     { id: 'select', name: 'Select', key: 'V', icon: <MousePointer2 size={20} /> },
+    { id: 'copy', name: 'Copy area', key: 'C', icon: <SquareDashedMousePointer size={20} /> },
     { id: 'text', name: 'Text', key: 'T', icon: <Type size={21} /> },
     { id: 'image', name: 'Image', key: '', icon: <ImagePlus size={20} /> },
     { id: 'shapes', name: 'Shapes', key: '', icon: <Shapes size={20} /> },
@@ -357,16 +400,17 @@ function Workspace({ editor, state, canvasElement }: EditorProps & { canvasEleme
       </aside>}
       <main className="work-area" ref={workArea}><div className="workspace-heading"><div><span className="workspace-eyebrow">YOUR WORKSPACE</span><span className="workspace-page">Page {pageIndex + 1} <span>/ {state.pages.length}</span></span></div>
         <div className="workspace-zoom"><div className="zoom-controls" role="group" aria-label="Page zoom">
-          <button type="button" className="zoom-step" aria-label="Zoom out" title="Zoom out (Ctrl + mouse wheel)" disabled={state.zoom <= .25 || !!state.busy} onClick={() => changeZoom(editor.state.zoom - .1)}><Minus size={16} /><span>Zoom out</span></button>
+          <button type="button" className="zoom-step" aria-label="Zoom out" title="Zoom out (Ctrl + mouse wheel)" disabled={state.zoom <= MIN_ZOOM || !!state.busy} onClick={() => changeZoom(editor.state.zoom - .1)}><Minus size={16} /><span>Zoom out</span></button>
           <select aria-label="Zoom level" value={Math.round(state.zoom * 100)} disabled={!!state.busy} onChange={(event) => changeZoom(Number(event.target.value) / 100)}>
-            {[...new Set([25, 50, 75, 100, 125, 150, 200, 250, Math.round(state.zoom * 100)])].sort((a, b) => a - b).map((value) => <option key={value} value={value}>{value}%</option>)}
+            {[...new Set([MIN_ZOOM * 100, 50, 75, 100, 125, 150, 200, 250, 300, 350, MAX_ZOOM * 100, Math.round(state.zoom * 100)])].sort((a, b) => a - b).map((value) => <option key={value} value={value}>{value}%</option>)}
           </select>
-          <button type="button" className="zoom-step" aria-label="Zoom in" title="Zoom in (Ctrl + mouse wheel)" disabled={state.zoom >= 2.5 || !!state.busy} onClick={() => changeZoom(editor.state.zoom + .1)}><Plus size={16} /><span>Zoom in</span></button>
+          <button type="button" className="zoom-step" aria-label="Zoom in" title="Zoom in (Ctrl + mouse wheel)" disabled={state.zoom >= MAX_ZOOM || !!state.busy} onClick={() => changeZoom(editor.state.zoom + .1)}><Plus size={16} /><span>Zoom in</span></button>
           <span className="zoom-divider" /><IconButton title="Fit page to workspace" disabled={!!state.busy} onClick={fit}><Maximize size={15} /></IconButton>
         </div><span className="zoom-hint">Ctrl + mouse wheel to zoom</span></div></div>
         <div className="canvas-scroll"><div className="paper-container" style={{ width: page.width * state.zoom, height: page.height * state.zoom }}>
           {state.backgrounds[page.id] && <img className="pdf-background" alt="Original PDF page" src={state.backgrounds[page.id]} draggable={false} />}
           {canvasElement}
+          {state.tool === 'copy' && <CopyAreaOverlay key={page.id} editor={editor} state={state} />}
           {page.sourceIndex === null && state.objectCount === 0 && !state.busy && state.tool === 'select' && <div className="empty-page"><div className="empty-symbol"><FileText size={33} strokeWidth={1} /><span>✦</span></div>
             <span className="eyebrow">GOOD THINGS START WITH A BLANK PAGE</span><h1>Make your mark.</h1><p>Bring in a PDF, or start something here.<br />A few words. A picture. A little imagination.</p>
             <button className="button primary" onClick={() => fileInput.current?.click()}><FolderOpen size={15} /> Open a PDF</button><button className="empty-text-button" onClick={() => editor.addText()}>or add a little text <ArrowUpRight size={13} /></button>

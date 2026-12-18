@@ -2,36 +2,43 @@ import {
   ActiveSelection, Canvas, Color, FabricImage, FabricObject, IText, Path, PencilBrush, Rect, StaticCanvas, util,
   type TPointerEvent,
 } from 'fabric';
-import { PDFDocument, concatTransformationMatrix, degrees, popGraphicsState, pushGraphicsState, rgb } from 'pdf-lib';
+import { PDFDocument, concatTransformationMatrix, degrees, popGraphicsState, pushGraphicsState, rgb, type PDFImage } from 'pdf-lib';
 import * as pdfjs from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { base64ToBytes, bytesToBase64, downloadFile, readLocal, saveLocal, type Project, type ProjectPage } from './storage';
+import { pageTransform, prepareRegionSources, regionOperators, type PdfRegion } from './pdf-regions';
 import { compressPdf, compressionSaving, estimatePdfCompression, formatFileSize, isCompressionLevel, type CompressionEstimates, type CompressionLevel } from './compression';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+
+export const MIN_ZOOM = .25;
+export const MAX_ZOOM = 4;
+export const clampZoom = (value: number) => Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(value * 100) / 100));
 
 export const FONTS = ['Arial', 'Tahoma', 'Times New Roman', 'Georgia', 'Courier New', 'David'];
 export const COLORS = ['#253d32', '#1f2937', '#68756c', '#be5446', '#d5a247', '#4666ac', '#8b5d9a', '#ffffff'];
 export const SHAPES = [
   { id: 'check', label: 'Check mark', path: 'M6 38 L27 59 L70 8', viewBox: '0 0 78 68', closed: false },
   { id: 'cross', label: 'X mark', path: 'M8 8 L64 64 M64 8 L8 64', viewBox: '0 0 72 72', closed: false },
-  { id: 'rectangle', label: 'Rectangle', path: 'M0 0 H112 V72 H0 Z', viewBox: '-8 -8 128 88', closed: true },
-  { id: 'circle', label: 'Circle', path: 'M40 0 A40 40 0 1 1 40 80 A40 40 0 1 1 40 0 Z', viewBox: '-8 -8 96 96', closed: true },
-  { id: 'triangle', label: 'Triangle', path: 'M48 0 L96 80 H0 Z', viewBox: '-8 -8 112 96', closed: true },
-  { id: 'diamond', label: 'Diamond', path: 'M40 0 L80 48 L40 96 L0 48 Z', viewBox: '-8 -8 96 112', closed: true },
+  { id: 'rectangle', label: 'Rectangle', path: 'M0 0 H112 V72 H0 Z', viewBox: '-8 -8 128 88', closed: true, width: 112, height: 72 },
+  { id: 'circle', label: 'Circle', path: 'M40 0 A40 40 0 1 1 40 80 A40 40 0 1 1 40 0 Z', viewBox: '-8 -8 96 96', closed: true, width: 80, height: 80 },
+  { id: 'triangle', label: 'Triangle', path: 'M48 0 L96 80 H0 Z', viewBox: '-8 -8 112 96', closed: true, width: 96, height: 80 },
+  { id: 'diamond', label: 'Diamond', path: 'M40 0 L80 48 L40 96 L0 48 Z', viewBox: '-8 -8 96 112', closed: true, width: 80, height: 96 },
   { id: 'arrow', label: 'Arrow', path: 'M0 28 H100 M74 2 L100 28 L74 54', viewBox: '-8 -6 116 68', closed: false },
   { id: 'line', label: 'Line', path: 'M0 0 H112', viewBox: '-8 -32 128 64', closed: false },
 ] as const;
+export const COPY_SHAPES = SHAPES.filter((shape) => shape.closed);
+export type Bounds = { left: number; top: number; width: number; height: number };
 export type ShapeKind = typeof SHAPES[number]['id'];
 export type ShapeSettings = { stroke: string; strokeWidth: number; fill: string };
-export type Tool = 'select' | 'text' | 'pencil' | 'shapes' | 'delete' | 'compress';
+export type Tool = 'select' | 'copy' | 'text' | 'pencil' | 'shapes' | 'delete' | 'compress';
 
 declare module 'fabric' {
-  interface FabricObject { shapeKind?: ShapeKind; deleteRegion?: boolean; }
-  interface SerializedObjectProps { shapeKind?: ShapeKind; deleteRegion?: boolean; }
+  interface FabricObject { shapeKind?: ShapeKind; deleteRegion?: boolean; pdfRegion?: PdfRegion; }
+  interface SerializedObjectProps { shapeKind?: ShapeKind; deleteRegion?: boolean; pdfRegion?: PdfRegion; }
 }
 
-FabricObject.customProperties = [...new Set([...FabricObject.customProperties, 'shapeKind', 'deleteRegion'])];
+FabricObject.customProperties = [...new Set([...FabricObject.customProperties, 'shapeKind', 'deleteRegion', 'pdfRegion'])];
 export type TextSettings = {
   fontFamily: string; fontSize: number; fontWeight: string; fontStyle: IText['fontStyle'];
   underline: boolean; fill: string; direction: 'ltr' | 'rtl'; textAlign: IText['textAlign'];
@@ -44,6 +51,7 @@ export type EditorState = {
   name: string; pages: ProjectPage[]; activePageId: string; tool: Tool; zoom: number;
   canUndo: boolean; canRedo: boolean; selection: Selection | null; objectCount: number;
   textSettings: TextSettings; pencilColor: string; pencilWidth: number; shapeSettings: ShapeSettings; deleteColor: string;
+  copyShape: typeof COPY_SHAPES[number]; copyBounds: Bounds | null;
   busy: string | null; saveStatus: 'ready' | 'saving' | 'saved' | 'unavailable';
   thumbnails: Record<string, string>; backgrounds: Record<string, string>;
   notice: { message: string; error: boolean; id: number } | null;
@@ -107,7 +115,7 @@ export class PdfEditor {
       canUndo: false, canRedo: false, selection: null, objectCount: 0,
       textSettings: { ...defaults }, pencilColor: '#253d32', pencilWidth: 3,
       shapeSettings: { stroke: '#253d32', strokeWidth: 4, fill: 'transparent' },
-      deleteColor: '#ffffff',
+      deleteColor: '#ffffff', copyShape: COPY_SHAPES[0], copyBounds: null,
       busy: null, saveStatus: 'ready', thumbnails: {}, backgrounds: {}, notice: null, layers: [],
       compression: 'original', compressionEstimates: null, compressionEstimating: false, compressionEstimateError: false,
     };
@@ -288,6 +296,7 @@ export class PdfEditor {
 
   private async loadActiveCanvas() {
     this.cancelDeleteRegion();
+    this.setCopyBounds(null);
     const page = this.activePage;
     this.canvas.discardActiveObject();
     await this.canvas.loadFromJSON(page.objects);
@@ -306,7 +315,7 @@ export class PdfEditor {
   setZoom(zoom: number) {
     if (this.loading || !Number.isFinite(zoom)) return;
     this.cancelDeleteRegion();
-    this.emit({ zoom: Math.max(.25, Math.min(2.5, Math.round(zoom * 100) / 100)) });
+    this.emit({ zoom: clampZoom(zoom) });
     this.applyZoom();
   }
 
@@ -317,7 +326,7 @@ export class PdfEditor {
     this.canvas.selection = tool !== 'delete';
     this.canvas.skipTargetFind = tool === 'delete';
     this.canvas.defaultCursor = tool === 'text' ? 'text' : tool === 'delete' ? 'crosshair' : 'default';
-    if (tool === 'shapes' || tool === 'delete' || tool === 'compress') this.canvas.discardActiveObject();
+    if (tool === 'shapes' || tool === 'delete' || tool === 'compress' || tool === 'copy') this.canvas.discardActiveObject();
     if (tool === 'pencil') {
       this.canvas.discardActiveObject();
       const brush = new PencilBrush(this.canvas);
@@ -327,7 +336,7 @@ export class PdfEditor {
       this.canvas.freeDrawingBrush = brush;
     }
     this.canvas.requestRenderAll();
-    this.emit({ tool });
+    this.emit({ tool, copyBounds: null });
     this.syncSelection();
     if (tool === 'compress' && !this.state.compressionEstimates) this.scheduleCompressionEstimate(0);
     else if (tool !== 'compress') {
@@ -552,17 +561,91 @@ export class PdfEditor {
       const image = await FabricImage.fromURL(url);
       const page = this.activePage;
       const scale = Math.min(1, page.width * .6 / image.width, page.height * .5 / image.height);
-      image.set({
-        ...objectAppearance,
-        left: (page.width - image.width * scale) / 2, top: (page.height - image.height * scale) / 2,
-        originX: 'left', originY: 'top', scaleX: scale, scaleY: scale,
-      });
-      this.setTool('select');
-      this.canvas.add(image);
-      this.canvas.setActiveObject(image);
-      this.commit();
+      this.placeImage(image, (page.width - image.width * scale) / 2, (page.height - image.height * scale) / 2, scale);
     } catch (error) { this.notify(error instanceof Error ? error.message : 'This image could not be opened.', true); }
     finally { this.emit({ busy: null }); }
+  }
+
+  private placeImage(image: FabricImage, left: number, top: number, scaleX: number, scaleY = scaleX) {
+    image.set({ ...objectAppearance, left, top, originX: 'left', originY: 'top', scaleX, scaleY });
+    this.setTool('select');
+    this.canvas.add(image);
+    this.canvas.setActiveObject(image);
+    this.commit();
+  }
+
+  setCopyShape(copyShape: EditorState['copyShape']) { this.emit({ copyShape }); }
+  setCopyBounds(copyBounds: Bounds | null) {
+    if (this.state.copyBounds !== copyBounds) this.emit({ copyBounds });
+  }
+
+  private async canCopySource(page: ProjectPage, bounds: Bounds) {
+    if (page.sourceIndex === null || !this.pdf) return false;
+    const overlaps = ({ left, top, width, height }: Bounds) => left < bounds.left + bounds.width
+      && top < bounds.top + bounds.height && left + width > bounds.left && top + height > bounds.top;
+    // The original page content stream does not include added items or PDF annotations.
+    if (this.canvas.getObjects().some((item) => item.visible && item.opacity && overlaps(item.getBoundingRect()))) return false;
+    const source = await this.pdf.getPage(page.sourceIndex + 1);
+    const view = source.getViewport({ scale: 1 });
+    const annotations = await source.getAnnotations({ intent: 'display' });
+    return !annotations.some(({ rect }) => {
+      if (!rect) return true;
+      const [x1, y1] = view.convertToViewportPoint(rect[0], rect[1]);
+      const [x2, y2] = view.convertToViewportPoint(rect[2], rect[3]);
+      return overlaps({ left: Math.min(x1, x2), top: Math.min(y1, y2), width: Math.abs(x2 - x1), height: Math.abs(y2 - y1) });
+    });
+  }
+
+  private async copyArea(bounds: Bounds) {
+    const { left, top, width, height } = bounds;
+    const { copyShape, zoom } = this.state;
+    const page = this.activePage;
+    this.emit({ busy: 'Copying selection…' });
+    try {
+      // Crop the exact page bitmap shown in the editor. Rendering the PDF again
+      // at a different resolution changes text edges and the detail in scans.
+      const src = this.state.backgrounds[page.id];
+      const background = src ? await util.loadImage(src) : null;
+      const overlay = this.canvas.getElement();
+      const overlayScale = zoom * this.canvas.getRetinaScaling();
+      const scaleX = background ? background.naturalWidth / page.width : overlayScale;
+      const scaleY = background ? background.naturalHeight / page.height : overlayScale;
+      const x = Math.min(Math.round(left * scaleX), (background?.naturalWidth ?? overlay.width) - 1);
+      const y = Math.min(Math.round(top * scaleY), (background?.naturalHeight ?? overlay.height) - 1);
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round((left + width) * scaleX) - x);
+      canvas.height = Math.max(1, Math.round((top + height) * scaleY) - y);
+      const context = canvas.getContext('2d')!;
+      if (background) {
+        context.drawImage(background, -x, -y);
+      } else {
+        context.fillStyle = '#fff';
+        context.fillRect(0, 0, canvas.width, canvas.height);
+      }
+      if (this.canvas.size()) {
+        // Flush pending edits, then align the visible annotation pixels with the page crop.
+        this.canvas.renderAll();
+        context.drawImage(overlay, -x, -y, overlay.width * scaleX / overlayScale, overlay.height * scaleY / overlayScale);
+      }
+      if (copyShape.id !== 'rectangle') {
+        context.globalCompositeOperation = 'destination-in';
+        context.scale(canvas.width / copyShape.width, canvas.height / copyShape.height);
+        context.fill(new Path2D(copyShape.path));
+      }
+      const image = await FabricImage.fromURL(canvas.toDataURL('image/png'));
+      // The PNG is an editable preview and a portable fallback, not the resolution limit
+      // for a mark that can be drawn from the source PDF at export time.
+      if (await this.canCopySource(page, bounds).catch(() => false)) {
+        image.pdfRegion = { pageId: page.id, shape: copyShape.id, ...bounds };
+      }
+      if (this.disposed || this.state.copyBounds !== bounds) return;
+      this.placeImage(image, Math.min(left + 20, page.width - width), Math.min(top + 20, page.height - height),
+        width / image.width, height / image.height);
+      this.clipboard = JSON.stringify([image.toObject()]);
+      this.pasteOffset = 0;
+    } catch {
+      this.notify('Could not copy this area. Try a smaller selection.', true);
+    } finally { this.emit({ busy: null }); }
   }
 
   transform(values: Partial<Pick<Selection, 'left' | 'top' | 'width' | 'height' | 'angle' | 'opacity'>>) {
@@ -586,6 +669,7 @@ export class PdfEditor {
   }
   deleteSelection() {
     if (this.loading || this.state.busy) return;
+    if (this.state.tool === 'copy') { this.setCopyBounds(null); return; }
     this.finishEditing();
     const objects = this.canvas.getActiveObjects();
     if (!objects.length) return;
@@ -603,7 +687,12 @@ export class PdfEditor {
   }
 
   copySelection(cut = false) {
-    if (!this.active || this.editingText || this.loading || this.state.busy) return;
+    if (this.editingText || this.loading || this.state.busy) return;
+    if (this.state.tool === 'copy') {
+      if (!cut && this.state.copyBounds) void this.copyArea(this.state.copyBounds);
+      return;
+    }
+    if (!this.active) return;
     this.clipboard = this.serializeSelection();
     this.pasteOffset = 0;
     if (cut) this.deleteSelection();
@@ -919,8 +1008,20 @@ export class PdfEditor {
       if (original && source && pages.length === source.getPageCount()
         && pages.every((page, index) => page.sourceIndex === index && !(page.objects.objects as unknown[]).length)) return original;
       const surface = new StaticCanvas(undefined, { enableRetinaScaling: false });
+      const embeddedImages = new Map<string, PDFImage>();
+      const nativePng = async (object: FabricImage) => {
+        if (object.hasCrop() || object.filters.length || object.resizeFilter) return null;
+        const src = object.getSrc();
+        if (!src.startsWith('data:image/png;base64,')) return null;
+        // Some PNGs (e.g. animated images) need the browser-rendered fallback.
+        const image = embeddedImages.get(src) ?? await output.embedPng(src).catch(() => null);
+        if (!image || image.width !== object.width || image.height !== object.height) return null;
+        embeddedImages.set(src, image);
+        return image;
+      };
       try {
         const copied = source ? await output.copyPages(source, pages.flatMap((page) => page.sourceIndex === null ? [] : [page.sourceIndex])) : [];
+        const regionSources = await prepareRegionSources(pages, copied);
         let copiedIndex = 0;
         for (const model of pages) {
           signal?.throwIfAborted();
@@ -931,18 +1032,7 @@ export class PdfEditor {
           surface.setDimensions({ width: model.width, height: model.height });
           if (!surface.getObjects().length) continue;
           const multiplier = Math.min(3, 8000 / Math.max(model.width, model.height));
-          const rotation = ((page.getRotation().angle % 360) + 360) % 360;
-          const crop = page.getCropBox();
-          const origins: Record<number, [number, number]> = {
-            0: [crop.x, crop.y], 90: [crop.x + crop.width, crop.y],
-            180: [crop.x + crop.width, crop.y + crop.height], 270: [crop.x, crop.y + crop.height],
-          };
-          const [x, y] = origins[rotation] ?? origins[0];
-          const radians = rotation * Math.PI / 180;
-          const pageMatrix = util.multiplyTransformMatrices(
-            [Math.cos(radians), Math.sin(radians), -Math.sin(radians), Math.cos(radians), x, y],
-            [1, 0, 0, -1, 0, model.height],
-          );
+          const { rotation, x, y, matrix: pageMatrix } = pageTransform(page, model);
           const batch = new Set<object>();
           const flushOverlay = async () => {
             if (!batch.size) return;
@@ -953,9 +1043,27 @@ export class PdfEditor {
           };
           for (const object of surface.getObjects()) {
             if (!object.visible || object.excludeFromExport) continue;
-            if (object instanceof Rect && object.deleteRegion && typeof object.fill === 'string'
-              && !object.stroke && !object.rx && !object.ry && !object.clipPath && !surface.clipPath
-              && !object.shadow && object.globalCompositeOperation === 'source-over') {
+            const plain = !object.stroke && !object.clipPath && !surface.clipPath && !object.shadow
+              && !object.backgroundColor && object.globalCompositeOperation === 'source-over';
+            const region = plain && object instanceof FabricImage && regionOperators(regionSources, page, pageMatrix, object);
+            if (region) {
+              await flushOverlay();
+              page.pushOperators(...region);
+              continue;
+            }
+            const image = plain && object instanceof FabricImage ? await nativePng(object) : null;
+            if (image) {
+              // Drawing the original PNG avoids resampling small copied marks into the page overlay.
+              await flushOverlay();
+              const [a, b, c, d, e, f] = util.multiplyTransformMatrices(pageMatrix, object.calcTransformMatrix());
+              // Fabric's local Y axis points down. PDF image coordinates point up.
+              page.pushOperators(pushGraphicsState(), concatTransformationMatrix(a, b, -c, -d, e, f));
+              page.drawImage(image, {
+                x: -image.width / 2, y: -image.height / 2, width: image.width, height: image.height,
+                opacity: object.getObjectOpacity(),
+              });
+              page.pushOperators(popGraphicsState());
+            } else if (plain && object instanceof Rect && object.deleteRegion && typeof object.fill === 'string' && !object.rx && !object.ry) {
               await flushOverlay();
               // Solid PDF fills have no raster alpha fringe or stroke. Interleave them with
               // image batches so items above and below each delete area keep their order.

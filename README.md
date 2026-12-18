@@ -47,9 +47,10 @@ The new version is built before the installed app is replaced. Download or build
 | --- | --- |
 | **Text** | Add and edit text with fonts, color, size, bold, italic, underline, and alignment. Use English or Hebrew with LTR and RTL controls. |
 | **Images & drawing** | Add PNG, JPG, WebP, GIF, or BMP images, or draw freehand with adjustable pencil color and width. |
+| **Copy area** | Drag a shape around part of a page, adjust its edges, then press Ctrl+C to create a movable, resizable image of the PDF and your edits. |
 | **Shapes** | Place check marks, X marks, arrows, lines, rectangles, circles, triangles, and diamonds. Adjust outlines and fills. |
 | **Layout** | Move, resize, rotate, duplicate, and layer added items. Select several at once, copy between pages, and enter precise dimensions. |
-| **Pages & zoom** | Navigate with thumbnails, add blank A4 pages, remove pages, and zoom from 25% to 250%, including Ctrl + mouse wheel. |
+| **Pages & zoom** | Navigate with thumbnails, add blank A4 pages, remove pages, and zoom from 25% to 400%, including Ctrl + mouse wheel. |
 | **Compression** | Compare Original, Low, Medium, and High compression with estimated export sizes. Optimize supported images while retaining existing PDF text and vectors. |
 | **Save & return** | Export a PDF, save an editable `.paperdesk` project, and recover your latest workspace from the same browser. |
 
@@ -85,6 +86,7 @@ The Windows launcher opens a browser app window and runs a small background serv
 | --- | --- |
 | Undo / redo | <kbd>Ctrl</kbd> + <kbd>Z</kbd> / <kbd>Ctrl</kbd> + <kbd>Y</kbd> |
 | Copy / cut / paste added items | <kbd>Ctrl</kbd> + <kbd>C</kbd> / <kbd>X</kbd> / <kbd>V</kbd> |
+| Copy a page area as a new image | <kbd>C</kbd>, drag, then <kbd>Ctrl</kbd> + <kbd>C</kbd> |
 | Save editable project | <kbd>Ctrl</kbd> + <kbd>S</kbd> |
 | Duplicate / select all added items | <kbd>Ctrl</kbd> + <kbd>D</kbd> / <kbd>Ctrl</kbd> + <kbd>A</kbd> |
 | Select / text / pencil / delete area | <kbd>V</kbd> / <kbd>T</kbd> / <kbd>P</kbd> / <kbd>E</kbd> |

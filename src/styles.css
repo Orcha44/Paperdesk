@@ -11,7 +11,16 @@
 .shape-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}
 .shape-grid button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;min-height:65px;min-width:0;padding:8px 3px;border:1px solid #e1e6d9;border-radius:6px;background:#fafcf7;color:#617b51;font-size:8px}
 .shape-grid button:hover:not(:disabled){background:#edf3e6;border-color:#a6b895}
+.shape-grid button[aria-pressed=true]{background:#e9efdf;border-color:#78916a;color:var(--green);box-shadow:0 0 0 1px #78916a}
 .shape-grid svg{width:27px;height:27px;overflow:visible}
+.copy-section p{font-size:11px;line-height:1.6;color:#6c776b;margin:0}
+.copy-section kbd{background:#ffffff19;border-color:#ffffff40;font-size:9px}
+.copy-overlay{position:absolute;inset:0;cursor:crosshair;touch-action:none;user-select:none}
+.copy-bounds{position:absolute;cursor:move}
+.copy-bounds svg{display:block;width:100%;height:100%;overflow:visible}
+.copy-handle{position:absolute;width:clamp(6px,45%,18px);height:clamp(6px,45%,18px);transform:translate(-50%,-50%);display:grid;place-items:center}
+.copy-handle::before{content:"";width:10px;height:10px;box-sizing:border-box;border-radius:50%;border:1.5px solid var(--green);background:white;box-shadow:0 0 0 1px #ffffffa6;pointer-events:none}
+.copy-handle:hover::before{background:#e9efdf}
 .shape-fill-toggle{display:flex;align-items:center;gap:7px;font-size:10px;color:#718263}
 .shape-fill-toggle input{accent-color:var(--green);margin:0}
 @media(max-width:540px){.inspector-section.shape-section{display:flex}.shape-grid{width:100%}}

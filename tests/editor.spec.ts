@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { PDFDict, PDFDocument, PDFName, StandardFonts, degrees, rgb } from 'pdf-lib';
+import { PDFDict, PDFDocument, PDFName, StandardFonts, concatTransformationMatrix, degrees, drawObject, popGraphicsState, pushGraphicsState, rgb } from 'pdf-lib';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { deflateSync } from 'node:zlib';
@@ -94,12 +94,30 @@ async function pdfDownload(page: Page) {
 
 async function deleteArea(page: Page, start: [number, number], end: [number, number]) {
   await page.getByRole('button', { name: 'Delete tool', exact: true }).click();
+  await dragArea(page, start, end);
+}
+
+async function dragArea(page: Page, start: [number, number], end: [number, number]) {
   const canvas = (await page.locator('.upper-canvas').boundingBox())!;
   const zoom = Number(await page.getByLabel('Zoom level', { exact: true }).inputValue()) / 100;
   await page.mouse.move(canvas.x + start[0] * zoom, canvas.y + start[1] * zoom);
   await page.mouse.down();
   await page.mouse.move(canvas.x + end[0] * zoom, canvas.y + end[1] * zoom, { steps: 6 });
   await page.mouse.up();
+}
+
+async function copyPixels(page: Page, src: string, points: [number, number][]) {
+  return page.evaluate(async ({ src, points }) => {
+    const image = new Image();
+    image.src = src;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const context = canvas.getContext('2d')!;
+    context.drawImage(image, 0, 0);
+    return points.map(([x, y]) => Array.from(context.getImageData(x * image.width, y * image.height, 1, 1).data));
+  }, { src, points });
 }
 
 async function backgroundPixels(page: Page, width: number, height: number, points: [number, number][]) {
@@ -471,6 +489,281 @@ test('shapes have editable color, stroke and fill and survive undo, reopening an
   await page.screenshot({ path: path.join(fixtures, 'shapes-mobile.png') });
 });
 
+test('Copy area captures the PDF and edits together at any zoom as a movable image', async ({ page }) => {
+  await page.getByTestId('document-input').setInputFiles(deleteSourcePath);
+  await expect(page.locator('.pdf-background')).toBeVisible({ timeout: 30000 });
+  await page.getByLabel('Zoom level').selectOption('50');
+  await page.getByRole('button', { name: 'Delete tool' }).click();
+  await page.getByRole('button', { name: 'Delete color #4666ac' }).click();
+  await dragArea(page, [100, 125], [140, 155]);
+  const original = await project(page);
+  await page.getByRole('button', { name: 'Copy area tool' }).click();
+  await expect(page.getByRole('button', { name: 'Rectangle', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await dragArea(page, [200, 180], [40, 100]);
+  await expect(page.locator('.copy-handle')).toHaveCount(8);
+  expect((await project(page)).pages).toEqual(original.pages);
+  await page.getByLabel('Zoom level').selectOption('75');
+  await page.keyboard.press('Control+c');
+  await expect(page.getByRole('heading', { name: 'Image settings' })).toBeVisible();
+  await expect(page.locator('.copy-overlay')).toHaveCount(0);
+  await expect(page.getByLabel('Width', { exact: true })).toHaveValue('160');
+  await expect(page.getByLabel('Height', { exact: true })).toHaveValue('80');
+  const layers = (await project(page)).pages[0].objects.objects;
+  expect(layers).toHaveLength(2);
+  expect(layers[0]).toEqual(original.pages[0].objects.objects[0]);
+  const image = layers[1];
+  expect(image.type).toBe('Image');
+  expect(await copyPixels(page, image.src, [[.05, .5], [.32, .5], [.5, .5], [.8, .5]]))
+    .toEqual([[255, 255, 255, 255], [0, 0, 0, 255], [70, 102, 172, 255], [0, 0, 0, 255]]);
+  await page.keyboard.press('Control+z');
+  await expect(page.locator('.canvas-item-count')).toHaveText('1 item on page');
+  await page.keyboard.press('Control+y');
+  await expect(page.locator('.canvas-item-count')).toHaveText('2 items on page');
+  await dragArea(page, [140, 160], [340, 360]);
+  await number(page, 'Width', 200);
+  const saved = await project(page);
+  const moved = saved.pages[0].objects.objects[1];
+  expect(moved.left - image.left).toBeCloseTo(200, 0);
+  expect(moved.top - image.top).toBeCloseTo(200, 0);
+  expect(moved.width * moved.scaleX).toBeCloseTo(200, 1);
+  await page.getByRole('button', { name: 'Add blank page' }).click();
+  await page.keyboard.press('Control+v');
+  await expect(page.locator('.canvas-item-count')).toHaveText('1 item on page');
+  expect((await project(page)).pages[1].objects.objects[0].src).toBe(image.src);
+  await page.getByTestId('document-input').setInputFiles({ name: 'copy.paperdesk', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(saved)) });
+  await expect(page.locator('.canvas-item-count')).toHaveText('2 items on page');
+  const exported = await pdfDownload(page);
+  await page.getByTestId('document-input').setInputFiles({ name: 'copy.pdf', mimeType: 'application/pdf', buffer: exported.bytes });
+  await expect(page.locator('.canvas-item-count')).toHaveText('0 items on page');
+  expect(await backgroundPixels(page, 595.28, 841.89, [[120, 140], [360, 360], [420, 360]]))
+    .toEqual([[70, 102, 172, 255], [70, 102, 172, 255], [0, 0, 0, 255]]);
+});
+
+test('Copy area keeps the original page pixels, including text edges, at 400% zoom', async ({ page }) => {
+  await page.getByTestId('document-input').setInputFiles(sourcePath);
+  await expect(page.locator('.pdf-background')).toBeVisible({ timeout: 30000 });
+  const zoom = page.getByLabel('Zoom level');
+  await zoom.selectOption('50');
+  await page.getByRole('button', { name: 'Copy area tool' }).click();
+  await dragArea(page, [50, 50], [370, 116]);
+  await number(page, 'X position', 40);
+  await number(page, 'Y position', 40);
+  await zoom.selectOption('400');
+  await page.keyboard.press('Control+c');
+  await expect(page.getByRole('heading', { name: 'Image settings' })).toBeVisible();
+  const copy = (await project(page)).pages[0].objects.objects[0];
+  expect(copy.width * copy.scaleX).toBeCloseTo(320);
+  expect(copy.height * copy.scaleY).toBeCloseTo(66);
+  // This PDF's preview is rendered at two pixels per point, even when viewed at 400%.
+  expect([copy.width, copy.height]).toEqual([640, 132]);
+  const comparison = await page.locator('.pdf-background').evaluate(async (element, src) => {
+    const original = element as HTMLImageElement;
+    const image = new Image();
+    image.src = src;
+    await Promise.all([original.decode(), image.decode()]);
+    const canvas = document.createElement('canvas');
+    canvas.width = original.naturalWidth;
+    canvas.height = original.naturalHeight;
+    const ctx = canvas.getContext('2d')!;
+    ctx.drawImage(original, 0, 0);
+    const expected = ctx.getImageData(80, 80, 640, 132).data;
+    ctx.clearRect(0, 0, 640, 132);
+    ctx.drawImage(image, 0, 0);
+    const actual = ctx.getImageData(0, 0, 640, 132).data;
+    return { containsText: expected.some((v) => v < 128), identical: expected.every((v, i) => v === actual[i]) };
+  }, copy.src);
+  expect(comparison).toEqual({ containsText: true, identical: true });
+});
+
+test('a copied boxed X keeps its exact strokes and clean margins after PDF export', async ({ page }) => {
+  const doc = await PDFDocument.create();
+  const sheet = doc.addPage([300, 400]);
+  sheet.drawRectangle({ x: 81, y: 261, width: 18, height: 18, borderWidth: 1, borderColor: rgb(0, 0, 0) });
+  for (const [from, to] of [[81, 99], [99, 81]]) {
+    sheet.drawLine({ start: { x: from, y: 261 }, end: { x: to, y: 279 }, thickness: .65 });
+  }
+  await page.getByTestId('document-input').setInputFiles({ name: 'marks.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await doc.save()) });
+  await expect(page.locator('.pdf-background')).toBeVisible({ timeout: 30000 });
+  await page.getByLabel('Zoom level').selectOption('200');
+  await page.getByRole('button', { name: 'Copy area tool' }).click();
+  await dragArea(page, [79, 119], [101, 141]);
+  await page.keyboard.press('Control+c');
+  await expect(page.getByRole('heading', { name: 'Image settings' })).toBeVisible();
+  await number(page, 'X position', 79);
+  await number(page, 'Y position', 59);
+  const saved = await project(page);
+  expect(saved.pages[0].objects.objects[0]).toMatchObject({ type: 'Image', width: 44, height: 44 });
+  await page.getByTestId('document-input').setInputFiles({ name: 'marks.paperdesk', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(saved)) });
+  await expect(page.getByRole('heading', { name: 'Image settings' })).toBeHidden();
+  const exported = await pdfDownload(page);
+  await page.getByTestId('document-input').setInputFiles({ name: 'saved.pdf', mimeType: 'application/pdf', buffer: exported.bytes });
+  await expect(page.locator('.canvas-item-count')).toHaveText('0 items on page');
+  // Check every channel of the mark and a white margin around it, at the original pixel density.
+  const comparison = await page.locator('.pdf-background').evaluate(async (element) => {
+    const image = element as HTMLImageElement;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    const ctx = canvas.getContext('2d')!;
+    ctx.drawImage(image, 0, 0);
+    const original = ctx.getImageData(154, 234, 52, 52).data;
+    const copy = ctx.getImageData(154, 114, 52, 52).data;
+    return { containsInk: original.includes(0), identical: original.every((channel, i) => channel === copy[i]) };
+  });
+  expect(comparison).toEqual({ containsInk: true, identical: true });
+});
+
+test('copies drawn at 100% and 400% retain a monochrome scan’s source resolution on export', async ({ page }) => {
+  // A 576 dpi, one-bit scan has four times the detail of the editor preview on each axis.
+  const doc = await PDFDocument.create();
+  const sheet = doc.addPage([200, 260]);
+  const width = 1600, height = 2080;
+  const bits = Buffer.alloc(width * height / 8, 255);
+  for (let y = 0; y < 144; y++) for (let x = 0; x < 144; x++) {
+    if (Math.min(x, y, 143 - x, 143 - y) > 5 && Math.min(Math.abs(x - y), Math.abs(x + y - 143)) > 2) continue;
+    const pixel = (y + 480) * width + x + 720;
+    bits[pixel >> 3] &= ~(128 >> (pixel & 7));
+  }
+  const scan = doc.context.flateStream(bits, {
+    Type: 'XObject', Subtype: 'Image', Width: width, Height: height, BitsPerComponent: 1, ColorSpace: 'DeviceGray',
+  });
+  const name = sheet.node.newXObject('Scan', doc.context.register(scan));
+  sheet.pushOperators(pushGraphicsState(), concatTransformationMatrix(200, 0, 0, 260, 0, 0), drawObject(name), popGraphicsState());
+  await page.getByTestId('document-input').setInputFiles({ name: 'scan.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await doc.save()) });
+  await expect(page.locator('.pdf-background')).toBeVisible({ timeout: 30000 });
+  for (const [zoom, top] of [['100', 100], ['400', 140]] as const) {
+    await page.getByLabel('Zoom level').selectOption(zoom);
+    await page.locator('.canvas-scroll').evaluate((area) => area.scrollTo(0, 0));
+    await page.getByRole('button', { name: 'Copy area tool' }).click();
+    await dragArea(page, [88, 58], [110, 80]);
+    await page.keyboard.press('Control+c');
+    await expect(page.getByRole('heading', { name: 'Image settings' })).toBeVisible();
+    await number(page, 'X position', 88);
+    await number(page, 'Y position', top);
+  }
+  await page.getByRole('button', { name: 'Add blank page' }).click();
+  await page.keyboard.press('Control+v');
+  await expect(page.getByRole('heading', { name: 'Image settings' })).toBeVisible();
+  await number(page, 'X position', 88);
+  await number(page, 'Y position', 58);
+  const saved = await project(page);
+  await page.getByTestId('document-input').setInputFiles({ name: 'scan.paperdesk', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(saved)) });
+  await expect(page.getByRole('heading', { name: 'Image settings' })).toBeHidden();
+  const exported = await pdfDownload(page);
+  await writeFile(path.join(fixtures, 'copied-scan.pdf'), exported.bytes);
+  const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const task = getDocument({ data: new Uint8Array(exported.bytes) });
+  try {
+    const pdf = await task.promise;
+    const output = await pdf.getPage(1);
+    const viewport = output.getViewport({ scale: 8 });
+    const factory = pdf.canvasFactory as { create(width: number, height: number): { context: CanvasRenderingContext2D } };
+    const { context } = factory.create(viewport.width, viewport.height);
+    await output.render({ canvas: context.canvas, canvasContext: context, viewport }).promise;
+    const mark = (top: number): Uint8ClampedArray => context.getImageData(88 * 8, top * 8, 176, 176).data;
+    const original = mark(58);
+    expect(original.includes(0)).toBe(true);
+    for (const top of [100, 140]) {
+      const copy = mark(top);
+      expect(original.filter((value, index) => value !== copy[index]).length).toBe(0);
+    }
+    const otherPage = await pdf.getPage(2);
+    await otherPage.render({ canvas: context.canvas, canvasContext: context, viewport: otherPage.getViewport({ scale: 8 }) }).promise;
+    const pasted = mark(58);
+    expect(original.every((value, index) => value === pasted[index])).toBe(true);
+    expect(mark(100).every((value) => value === 255)).toBe(true);
+  } finally { await task.destroy(); }
+});
+
+test('PDF export preserves a rotated copy’s mask, opacity and stacking order', async ({ page }) => {
+  await page.getByTestId('document-input').setInputFiles(deleteSourcePath);
+  await expect(page.locator('.pdf-background')).toBeVisible({ timeout: 30000 });
+  await page.getByRole('button', { name: 'Delete tool' }).click();
+  await page.getByRole('button', { name: 'Delete color #4666ac' }).click();
+  await dragArea(page, [280, 180], [380, 340]);
+  await page.getByRole('button', { name: 'Copy area tool' }).click();
+  await page.getByRole('button', { name: 'Triangle', exact: true }).click();
+  await dragArea(page, [100, 240], [220, 290]); // Inside the solid black block.
+  await page.keyboard.press('Control+c');
+  await expect(page.getByRole('heading', { name: 'Image settings' })).toBeVisible();
+  await number(page, 'Width', 120);
+  await number(page, 'Height', 60);
+  await number(page, 'Rotation', 90);
+  await number(page, 'X position', 360);
+  await number(page, 'Y position', 200);
+  await number(page, 'Opacity', 50);
+  await page.getByRole('button', { name: 'Delete tool' }).click();
+  await page.getByRole('button', { name: 'Delete color #be5446' }).click();
+  await dragArea(page, [310, 250], [340, 270]);
+  const exported = await pdfDownload(page);
+  await page.getByTestId('document-input').setInputFiles({ name: 'layers.pdf', mimeType: 'application/pdf', buffer: exported.bytes });
+  await expect(page.locator('.canvas-item-count')).toHaveText('0 items on page');
+  const [corner, inside, front] = await backgroundPixels(page, 595.28, 841.89, [[345, 220], [319, 240], [325, 260]]);
+  expect(corner).toEqual([70, 102, 172, 255]);
+  expect(inside).toEqual([35, 51, 86, 255]);
+  expect(front).toEqual([190, 84, 70, 255]);
+});
+
+test('Copy area can move, resize freely on all eight handles and mask a nonrectangular crop', async ({ page }) => {
+  await page.getByLabel('Zoom level').selectOption('100');
+  await page.getByRole('button', { name: 'Copy area tool' }).click();
+  await page.getByRole('button', { name: 'Circle', exact: true }).click();
+  await dragArea(page, [100, 100], [300, 200]);
+  await dragArea(page, [200, 150], [220, 180]);
+  const bounds = page.locator('.copy-bounds');
+  const paper = (await page.locator('.paper-container').boundingBox())!;
+  const moved = (await bounds.boundingBox())!;
+  expect(Math.abs(moved.x - paper.x - 120)).toBeLessThan(1);
+  expect(Math.abs(moved.y - paper.y - 130)).toBeLessThan(1);
+  for (const handle of ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']) {
+    const box = (await page.locator(`.copy-handle[data-action="${handle}"]`).boundingBox())!;
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    const before = (await bounds.boundingBox())!;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + (handle.includes('w') ? -10 : 10), y + (handle.includes('n') ? -4 : 4), { steps: 3 });
+    await page.mouse.up();
+    const after = (await bounds.boundingBox())!;
+    expect(after.width - before.width).toBe(/[ew]/.test(handle) ? 10 : 0);
+    expect(after.height - before.height).toBe(/[ns]/.test(handle) ? 4 : 0);
+  }
+  await expect(page.getByRole('button', { name: 'Undo (Ctrl+Z)' })).toBeDisabled();
+  await page.screenshot({ path: path.join(fixtures, 'copy-area.png') });
+  await expect(page.getByLabel('Width', { exact: true })).toHaveValue('260');
+  await number(page, 'Width', 250);
+  await page.getByRole('button', { name: 'Copy selection' }).click();
+  await expect(page.getByRole('heading', { name: 'Image settings' })).toBeVisible();
+  await expect(page.getByLabel('Width', { exact: true })).toHaveValue('250');
+  await expect(page.getByLabel('Height', { exact: true })).toHaveValue('124');
+  const image = (await project(page)).pages[0].objects.objects[0];
+  expect(await copyPixels(page, image.src, [[.02, .02], [.5, .5], [.98, .98]]))
+    .toEqual([[0, 0, 0, 0], [255, 255, 255, 255], [0, 0, 0, 0]]);
+});
+
+test('empty or cancelled copy areas never become items and do not follow page changes', async ({ page }) => {
+  await page.keyboard.press('c');
+  const button = page.getByRole('button', { name: 'Copy selection' });
+  await page.locator('.copy-overlay').click();
+  await page.keyboard.press('Control+c');
+  await expect(button).toBeDisabled();
+  await dragArea(page, [150, 180], [-20, -20]);
+  await expect(page.locator('.copy-bounds')).toHaveCSS('left', '0px');
+  await expect(page.locator('.copy-bounds')).toHaveCSS('top', '0px');
+  await page.getByRole('button', { name: 'Add blank page' }).click();
+  await expect(button).toBeDisabled();
+  await dragArea(page, [100, 110], [180, 200]);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.copy-overlay')).toHaveCount(0);
+  for (const item of (await project(page)).pages) expect(item.objects.objects).toEqual([]);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'Copy area tool' }).click();
+  await expect(page.getByRole('button', { name: 'Diamond', exact: true })).toBeInViewport();
+  await expect(button).toBeInViewport();
+  await page.screenshot({ path: path.join(fixtures, 'copy-area-mobile.png') });
+});
+
 test('copy, cut and repeated paste offset text assets and participate in history', async ({ page }) => {
   await addText(page, 'Copy me שלום');
   await number(page, 'Rotation', 12);
@@ -638,9 +931,9 @@ test('invalid imports report an error and keep the current document', async ({ p
   expect((await project(page)).pages[0].objects.objects[0].text).toBe('Keep this');
 });
 
-test('all app resources stay local and the mobile layout remains usable', async ({ page }) => {
+test('all app resources stay local and the mobile layout remains usable', async ({ page, baseURL }) => {
   const external: string[] = [];
-  page.on('request', (request) => { if (/^https?:/.test(request.url()) && !request.url().startsWith('http://127.0.0.1:5173')) external.push(request.url()); });
+  page.on('request', (request) => { if (/^https?:/.test(request.url()) && new URL(request.url()).origin !== baseURL) external.push(request.url()); });
   await page.reload();
   await expect(page.getByRole('button', { name: 'Export PDF', exact: true })).toBeEnabled();
   await page.setViewportSize({ width: 390, height: 844 });
@@ -660,7 +953,15 @@ test('visible zoom buttons, percentage selection, and Fit page control the page 
   await zoom.selectOption('25');
   await expect(page.getByRole('button', { name: 'Zoom out', exact: true })).toBeDisabled();
   await zoom.selectOption('250');
+  await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
+  await expect(zoom).toHaveValue('260');
+  await zoom.selectOption('350');
+  await page.keyboard.down('Control');
+  try { await page.mouse.wheel(0, -500); }
+  finally { await page.keyboard.up('Control'); }
+  await expect(zoom).toHaveValue('400');
   await expect(page.getByRole('button', { name: 'Zoom in', exact: true })).toBeDisabled();
+  expect((await page.locator('.paper-container').boundingBox())!.width).toBeCloseTo(595.28 * 4, 1);
   const before = (await page.getByRole('group', { name: 'Page zoom', exact: true }).boundingBox())!;
   const area = (await page.locator('.canvas-scroll').boundingBox())!;
   await page.mouse.move(area.x + area.width / 2, area.y + area.height / 2);
